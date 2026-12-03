@@ -20,6 +20,7 @@ Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 package handler
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
 
@@ -38,14 +39,16 @@ const (
 )
 
 type WebhookHandler struct {
-	secretKey  []byte
-	gitHandler GitEventHandler
+	secretKey         []byte
+	gitHandler        GitEventHandler
+	membershipChanged func(int64, int64)
 }
 
-func NewWebhookEventHandler(secretKey []byte, gitHandler GitEventHandler) *WebhookHandler {
+func NewWebhookEventHandler(secretKey []byte, gitHandler GitEventHandler, membershipChanged func(int64, int64)) *WebhookHandler {
 	return &WebhookHandler{
-		secretKey:  secretKey,
-		gitHandler: gitHandler,
+		secretKey:         secretKey,
+		gitHandler:        gitHandler,
+		membershipChanged: membershipChanged,
 	}
 }
 
@@ -64,6 +67,15 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	slog.Debug("webhook", slog.String("github-event", r.Header.Get("X-GitHub-Event")), slog.String("body", string(body)))
 
 	switch r.Header.Get("X-GitHub-Event") {
+	case "membership":
+		var event gh.MembershipEvent
+		if err := json.Unmarshal(body, &event); err != nil {
+			http.Error(w, "Invalid membership event", http.StatusBadRequest)
+			return
+		}
+		if event.GetAction() == "added" || event.GetAction() == "removed" {
+			h.membershipChanged(event.GetOrg().GetID(), event.GetTeam().GetID())
+		}
 	case pullRequestEvent:
 		h.gitHandler.HandlePullRequestEvent(body)
 	case pullRequestReviewEvent:

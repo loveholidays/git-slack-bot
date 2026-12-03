@@ -25,11 +25,11 @@ import (
 	"context"
 	"errors"
 	"git-slack-bot/internal/config"
-	"log/slog"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 	"golang.org/x/oauth2"
@@ -67,8 +67,19 @@ func (c *ExternalClient) ListTeams(ctx context.Context, org string, options *git
 }
 
 func (c *ExternalClient) ListTeamMembers(ctx context.Context, team, orgID int64, opt *github.TeamListTeamMembersOptions) ([]*github.User, error) {
-	members, _, err := c.client.Teams.ListTeamMembersByID(ctx, orgID, team, opt)
-	return members, err
+	var members []*github.User
+	page := *opt
+	for {
+		batch, response, err := c.client.Teams.ListTeamMembersByID(ctx, orgID, team, &page)
+		if err != nil {
+			return nil, err
+		}
+		members = append(members, batch...)
+		if response.NextPage == 0 {
+			return members, nil
+		}
+		page.Page = response.NextPage
+	}
 }
 
 func (c *ExternalClient) GetOrg(ctx context.Context, orgName string) (*github.Organization, error) {
@@ -87,7 +98,6 @@ func (c *ExternalClient) GetPullRequest(ctx context.Context, owner, repo string,
 }
 
 type Interactor interface {
-	GetTeamMembers() []string
 	GetStack(owner, repo string, stackNumber int) (*github.PullRequestStackDetails, error)
 	GetPullRequest(pullRequestURL string) (*github.PullRequest, error)
 }
@@ -155,30 +165,23 @@ func NewGitHubConnector(ctx context.Context, cfg config.GitHubConfiguration, cli
 	return nil, errors.New("did not find team in organisation")
 }
 
-func (ghc *Connector) GetTeamMembers() []string {
-	usersFromAPI, err := ghc.client.ListTeamMembers(ghc.ctx, ghc.teamID, ghc.orgID, &github.TeamListTeamMembersOptions{
-		ListOptions: github.ListOptions{
-			PerPage: 999,
-		},
-	})
+func (ghc *Connector) MatchesTeam(orgID, teamID int64) bool {
+	return ghc.orgID == orgID && ghc.teamID == teamID
+}
+
+func (ghc *Connector) GetTeamMembers() ([]string, error) {
+	ctx, cancel := context.WithTimeout(ghc.ctx, 30*time.Second)
+	defer cancel()
+	members, err := ghc.client.ListTeamMembers(ctx, ghc.teamID, ghc.orgID, &github.TeamListTeamMembersOptions{ListOptions: github.ListOptions{PerPage: 100}})
 	if err != nil {
-		slog.Error("Failed to retrieve team members", slog.Any("error", err))
-		return nil
+		return nil, err
 	}
-
 	var users []string
-	for _, user := range usersFromAPI {
-		blacklisted := false
-		for _, blacklist := range ghc.userBlackList {
-			if *user.Login == blacklist {
-				blacklisted = true
-				break
-			}
-		}
-		if !blacklisted {
-			users = append(users, *user.Login)
+	for _, member := range members {
+		login := member.GetLogin()
+		if login != "" && !slices.Contains(ghc.userBlackList, login) {
+			users = append(users, login)
 		}
 	}
-
-	return users
+	return users, nil
 }

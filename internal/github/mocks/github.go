@@ -169,17 +169,3 @@ func (mr *MockInteractorMockRecorder) GetStack(owner, repo, stackNumber any) *go
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetStack", reflect.TypeOf((*MockInteractor)(nil).GetStack), owner, repo, stackNumber)
 }
-
-// GetTeamMembers mocks base method.
-func (m *MockInteractor) GetTeamMembers() []string {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetTeamMembers")
-	ret0, _ := ret[0].([]string)
-	return ret0
-}
-
-// GetTeamMembers indicates an expected call of GetTeamMembers.
-func (mr *MockInteractorMockRecorder) GetTeamMembers() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetTeamMembers", reflect.TypeOf((*MockInteractor)(nil).GetTeamMembers))
-}
