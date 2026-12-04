@@ -24,6 +24,9 @@ func matchesRepositories(repositories []string, repository string, matchEmpty bo
 }
 
 func (configuration Configuration) Validate() error {
+	if configuration.GitHub.SecretKey == "" {
+		return fmt.Errorf("github.secretKey is required")
+	}
 	if configuration.Notifications == nil && configuration.Slack.ChannelID == "" {
 		return fmt.Errorf("slack.channelID is required when notifications is omitted")
 	}

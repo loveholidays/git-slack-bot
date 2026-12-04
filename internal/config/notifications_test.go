@@ -22,7 +22,7 @@ func TestNotificationConfigurationValidation(t *testing.T) {
 		{name: "invalid exclusion", rule: config.NotificationRule{Relationship: "author", Destination: "directMessage", ExcludedRepositories: []string{"example/*"}}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			configuration := config.Configuration{Notifications: []config.NotificationRule{testCase.rule}}
+			configuration := config.Configuration{GitHub: config.GitHubConfiguration{SecretKey: "test-secret"}, Notifications: []config.NotificationRule{testCase.rule}}
 			if err := configuration.Validate(); (err == nil) != testCase.valid {
 				t.Fatalf("unexpected validation result: %v", err)
 			}
@@ -31,7 +31,7 @@ func TestNotificationConfigurationValidation(t *testing.T) {
 }
 
 func TestLegacyChannelValidation(t *testing.T) {
-	configuration := config.Configuration{}
+	configuration := config.Configuration{GitHub: config.GitHubConfiguration{SecretKey: "test-secret"}}
 	if configuration.Validate() == nil {
 		t.Fatal("expected legacy channel requirement")
 	}
@@ -67,5 +67,12 @@ func TestLegacyConfigurationBecomesNotificationRules(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", actual, testCase.expected)
 			}
 		})
+	}
+}
+
+func TestWebhookSecretRequired(t *testing.T) {
+	configuration := config.Configuration{Slack: config.SlackConfiguration{ChannelID: "reviews"}}
+	if err := configuration.Validate(); err == nil {
+		t.Fatal("expected an empty webhook signing secret to prevent startup")
 	}
 }
