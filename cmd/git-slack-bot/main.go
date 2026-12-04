@@ -13,6 +13,7 @@ import (
 	"os"
 	"time"
 
+	gh "github.com/google/go-github/v93/github"
 	config_loader "github.com/loveholidays/go-config-loader"
 	sl "github.com/slack-go/slack"
 )
@@ -70,15 +71,7 @@ func main() {
 	notifier := handler.NewSelectingPRNotifier(singlePRNotifier, stackedPRNotifier, gitHubConnector)
 	gitHandler := handler.NewGitHandler(slackConnector, userService, notifier, *cfg)
 	go refreshTeamRoster(ctx, refreshes, gitHubConnector.GetTeamMembers, userService.ReplaceTeamMembers)
-	membershipChanged := func(orgID, teamID int64) {
-		if gitHubConnector.MatchesTeam(orgID, teamID) {
-			select {
-			case refreshes <- struct{}{}:
-			default:
-			}
-		}
-	}
-	webhookEventHandler := handler.NewWebhookEventHandler([]byte(cfg.GitHub.SecretKey), gitHandler, membershipChanged)
+	webhookEventHandler := handler.NewWebhookEventHandler([]byte(cfg.GitHub.SecretKey), gitHandler, onMembershipChange(gitHubConnector, refreshes))
 	http.HandleFunc("/git-event", webhookEventHandler.HandleWebhook)
 	http.HandleFunc("/", webhookEventHandler.HandleHeathCheck)
 
@@ -122,6 +115,18 @@ func refreshTeamRoster(ctx context.Context, requests <-chan struct{}, load func(
 				return
 			case <-time.After(delay):
 			}
+		}
+	}
+}
+
+func onMembershipChange(connector *github.Connector, refreshes chan<- struct{}) func(*gh.MembershipEvent) {
+	return func(event *gh.MembershipEvent) {
+		if !connector.MatchesTeam(event) {
+			return
+		}
+		select {
+		case refreshes <- struct{}{}:
+		default:
 		}
 	}
 }

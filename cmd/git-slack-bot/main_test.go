@@ -115,28 +115,20 @@ func (transport *startupTransport) RoundTrip(request *http.Request) (*http.Respo
 		return nil, err
 	}
 	responses := map[string]string{
-		"/orgs/loveholidays":              `{"id":1}`,
-		"/orgs/loveholidays/teams":        `[{"id":2,"name":"Trading OS"}]`,
-		"/organizations/1/team/2/members": `[{"login":"member"}]`,
-		"/api/users.lookupByEmail":        `{"ok":true,"user":{"id":"member-id"}}`,
-		"/api/conversations.open":         `{"ok":true,"channel":{"id":"direct-message"}}`,
-		"/api/conversations.history":      `{"ok":true,"messages":[]}`,
-		"/api/chat.postMessage":           `{"ok":true,"channel":"direct-message","ts":"123.456"}`,
+		"/orgs/loveholidays":         `{"id":1}`,
+		"/orgs/loveholidays/teams":   `[{"id":2,"name":"Trading OS"}]`,
+		"/api/users.lookupByEmail":   `{"ok":true,"user":{"id":"member-id"}}`,
+		"/api/conversations.open":    `{"ok":true,"channel":{"id":"direct-message"}}`,
+		"/api/conversations.history": `{"ok":true,"messages":[]}`,
+		"/api/chat.postMessage":      `{"ok":true,"channel":"direct-message","ts":"123.456"}`,
 	}
 	headers := http.Header{"Content-Type": {"application/json"}}
 	if request.URL.Path == "/organizations/1/team/2/members" {
-		transport.reads++
-		if transport.members != "" {
-			if request.URL.Query().Get("page") == "2" {
-				if transport.failMembers.Load() {
-					return nil, errors.New("second page unavailable")
-				}
-				responses[request.URL.Path] = transport.members
-			} else {
-				responses[request.URL.Path] = "[]"
-				headers.Set("Link", `<https://api.github.com/organizations/1/team/2/members?page=2>; rel="next"`)
-			}
+		body, err := transport.teamMembersPage(request, headers)
+		if err != nil {
+			return nil, err
 		}
+		responses[request.URL.Path] = body
 	}
 	body, found := responses[request.URL.Path]
 	if !found {
@@ -272,4 +264,19 @@ func TestChangeDuringRosterRefresh(t *testing.T) {
 	}
 	cancel()
 	<-workerDone
+}
+
+func (transport *startupTransport) teamMembersPage(request *http.Request, headers http.Header) (string, error) {
+	transport.reads++
+	if transport.members == "" {
+		return `[{"login":"member"}]`, nil
+	}
+	if request.URL.Query().Get("page") != "2" {
+		headers.Set("Link", `<https://api.github.com/organizations/1/team/2/members?page=2>; rel="next"`)
+		return "[]", nil
+	}
+	if transport.failMembers.Load() {
+		return "", errors.New("second page unavailable")
+	}
+	return transport.members, nil
 }

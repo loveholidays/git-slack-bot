@@ -41,10 +41,10 @@ const (
 type WebhookHandler struct {
 	secretKey         []byte
 	gitHandler        GitEventHandler
-	membershipChanged func(int64, int64)
+	membershipChanged func(*gh.MembershipEvent)
 }
 
-func NewWebhookEventHandler(secretKey []byte, gitHandler GitEventHandler, membershipChanged func(int64, int64)) *WebhookHandler {
+func NewWebhookEventHandler(secretKey []byte, gitHandler GitEventHandler, membershipChanged func(*gh.MembershipEvent)) *WebhookHandler {
 	return &WebhookHandler{
 		secretKey:         secretKey,
 		gitHandler:        gitHandler,
@@ -68,13 +68,9 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Header.Get("X-GitHub-Event") {
 	case "membership":
-		var event gh.MembershipEvent
-		if err := json.Unmarshal(body, &event); err != nil {
+		if err := h.handleMembership(body); err != nil {
 			http.Error(w, "Invalid membership event", http.StatusBadRequest)
 			return
-		}
-		if event.GetAction() == "added" || event.GetAction() == "removed" {
-			h.membershipChanged(event.GetOrg().GetID(), event.GetTeam().GetID())
 		}
 	case pullRequestEvent:
 		h.gitHandler.HandlePullRequestEvent(body)
@@ -86,4 +82,16 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		h.gitHandler.HandleIssueCommentEvent(body)
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func (h *WebhookHandler) handleMembership(body []byte) error {
+	var event gh.MembershipEvent
+	if err := json.Unmarshal(body, &event); err != nil {
+		return err
+	}
+	switch event.GetAction() {
+	case "added", "removed":
+		h.membershipChanged(&event)
+	}
+	return nil
 }

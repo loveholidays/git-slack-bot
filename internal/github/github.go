@@ -165,8 +165,8 @@ func NewGitHubConnector(ctx context.Context, cfg config.GitHubConfiguration, cli
 	return nil, errors.New("did not find team in organisation")
 }
 
-func (ghc *Connector) MatchesTeam(orgID, teamID int64) bool {
-	return ghc.orgID == orgID && ghc.teamID == teamID
+func (ghc *Connector) MatchesTeam(event *github.MembershipEvent) bool {
+	return ghc.orgID == event.GetOrg().GetID() && ghc.teamID == event.GetTeam().GetID()
 }
 
 func (ghc *Connector) GetTeamMembers() ([]string, error) {
