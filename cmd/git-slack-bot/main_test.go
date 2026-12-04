@@ -105,6 +105,7 @@ func sendSignedWebhook(t *testing.T, event, body string) {
 type startupTransport struct {
 	destination string
 	posts       int
+	firstPage   string
 	members     string
 	failMembers atomic.Bool
 	reads       int
@@ -201,6 +202,7 @@ func TestMembershipRefresh(t *testing.T) {
 			if transport.reads != 1 {
 				t.Fatal("unrelated event refreshed roster")
 			}
+			transport.firstPage = `[{"login":"first-page-member"}]`
 			transport.members = `[{"login":"new-member"}]`
 			transport.failMembers.Store(true)
 			event("added", 1, 2)
@@ -215,11 +217,16 @@ func TestMembershipRefresh(t *testing.T) {
 			if transport.posts != 2 {
 				t.Fatal("new member missed notification after retry")
 			}
+			sendPullRequestWebhook(t, "first-page-member")
+			if transport.posts != 3 {
+				t.Fatal("member from first page missed notification")
+			}
+			transport.firstPage = "[]"
 			transport.members = "[]"
 			event("removed", 1, 2)
 			event("added", 1, 2)
 			sendPullRequestWebhook(t, "new-member")
-			if transport.posts != 2 {
+			if transport.posts != 3 {
 				t.Fatal("removed member still received notification")
 			}
 			return nil
@@ -273,7 +280,7 @@ func (transport *startupTransport) teamMembersPage(request *http.Request, header
 	}
 	if request.URL.Query().Get("page") != "2" {
 		headers.Set("Link", `<https://api.github.com/organizations/1/team/2/members?page=2>; rel="next"`)
-		return "[]", nil
+		return transport.firstPage, nil
 	}
 	if transport.failMembers.Load() {
 		return "", errors.New("second page unavailable")

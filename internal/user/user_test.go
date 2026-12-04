@@ -24,6 +24,7 @@ import (
 	"git-slack-bot/internal/config"
 	mock_slack "git-slack-bot/internal/slack/mocks"
 	"git-slack-bot/internal/user"
+	"sync"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -132,3 +133,31 @@ var _ = Describe("HandleUser", func() {
 		})
 	})
 })
+
+func TestConcurrentTeamMembership(t *testing.T) {
+	service := user.NewService(nil, []string{"member"}, nil, nil, nil)
+	var readers sync.WaitGroup
+	started := make(chan struct{})
+	stop := make(chan struct{})
+	readers.Go(func() {
+		close(started)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				service.IsTeamMember("member")
+			}
+		}
+	})
+	<-started
+	for range 1000 {
+		service.ReplaceTeamMembers([]string{"member"})
+		service.ReplaceTeamMembers(nil)
+	}
+	close(stop)
+	readers.Wait()
+	if service.IsTeamMember("member") {
+		t.Fatal("empty replacement retained a member")
+	}
+}
