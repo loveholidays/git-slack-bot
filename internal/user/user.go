@@ -25,6 +25,7 @@ import (
 	"git-slack-bot/internal/config"
 	"git-slack-bot/internal/slack"
 	"log/slog"
+	"sync"
 )
 
 type Service interface {
@@ -38,12 +39,13 @@ type Service interface {
 type ServiceImpl struct {
 	slackConnector      slack.Interactor
 	githubToSlackEmails []config.GithubEmailToSlackEmail
+	rosterMu            sync.RWMutex
 	githubTeamMembers   []string
 	ignoredCommentUsers []string
 	ignoredReviewUsers  []string
 }
 
-func NewService(slackConnector slack.Interactor, githubTeamMembers []string, githubToSlackEmails []config.GithubEmailToSlackEmail, ignoredCommentUsers, ignoredReviewUsers []string) Service {
+func NewService(slackConnector slack.Interactor, githubTeamMembers []string, githubToSlackEmails []config.GithubEmailToSlackEmail, ignoredCommentUsers, ignoredReviewUsers []string) *ServiceImpl {
 	return &ServiceImpl{
 		slackConnector:      slackConnector,
 		githubToSlackEmails: githubToSlackEmails,
@@ -54,6 +56,8 @@ func NewService(slackConnector slack.Interactor, githubTeamMembers []string, git
 }
 
 func (s *ServiceImpl) IsTeamMember(githubLogin string) bool {
+	s.rosterMu.RLock()
+	defer s.rosterMu.RUnlock()
 	for _, teamMember := range s.githubTeamMembers {
 		if githubLogin == teamMember {
 			return true
@@ -101,4 +105,10 @@ func (s *ServiceImpl) IsIgnoredReviewUser(githubLogin string) bool {
 		}
 	}
 	return false
+}
+
+func (s *ServiceImpl) ReplaceTeamMembers(members []string) {
+	s.rosterMu.Lock()
+	defer s.rosterMu.Unlock()
+	s.githubTeamMembers = members
 }
