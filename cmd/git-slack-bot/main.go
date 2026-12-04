@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"git-slack-bot/internal/config"
 	"git-slack-bot/internal/github"
@@ -56,15 +57,9 @@ func main() {
 	}
 	userService := user.NewService(slackConnector, members, cfg.Slack.GithubEmailToSlackEmail, cfg.GitHub.IgnoredCommentUsers, cfg.GitHub.IgnoredReviewUsers)
 	emojiConfiguration := cfg.Slack.EmojiConfiguration
-	if emojiConfiguration.Approve == "" {
-		emojiConfiguration.Approve = "+1"
-	}
-	if emojiConfiguration.Merge == "" {
-		emojiConfiguration.Merge = "merged"
-	}
-	if emojiConfiguration.Close == "" {
-		emojiConfiguration.Close = "x"
-	}
+	emojiConfiguration.Approve = cmp.Or(emojiConfiguration.Approve, "+1")
+	emojiConfiguration.Merge = cmp.Or(emojiConfiguration.Merge, "merged")
+	emojiConfiguration.Close = cmp.Or(emojiConfiguration.Close, "x")
 	singlePRNotifier := handler.NewSinglePRNotifier(userService, emojiConfiguration)
 	stackMessageBuilder := &messagebuilder.MessageBuilder{}
 	stackedPRNotifier := handler.NewStackedPRNotifier(gitHubConnector, stackMessageBuilder, userService, emojiConfiguration)
