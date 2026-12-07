@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,7 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestAssignmentNotificationConfiguration(t *testing.T) {
@@ -78,13 +82,18 @@ func sendPullRequestWebhook(t *testing.T, author string) {
 	if author != "" {
 		body = strings.Replace(body, `"login":"external"`, fmt.Sprintf(`"login":%q`, author), 1)
 	}
+	sendSignedWebhook(t, "pull_request", body)
+}
+
+func sendSignedWebhook(t *testing.T, event, body string) {
+	t.Helper()
 	signature := hmac.New(sha256.New, []byte("test-secret"))
 	if _, err := signature.Write([]byte(body)); err != nil {
 		t.Fatal(err)
 	}
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/git-event", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-GitHub-Event", "pull_request")
+	request.Header.Set("X-GitHub-Event", event)
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(signature.Sum(nil)))
 	response := httptest.NewRecorder()
 	http.DefaultServeMux.ServeHTTP(response, request)
@@ -96,6 +105,10 @@ func sendPullRequestWebhook(t *testing.T, author string) {
 type startupTransport struct {
 	destination string
 	posts       int
+	firstPage   string
+	members     string
+	failMembers atomic.Bool
+	reads       int
 }
 
 func (transport *startupTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -103,13 +116,20 @@ func (transport *startupTransport) RoundTrip(request *http.Request) (*http.Respo
 		return nil, err
 	}
 	responses := map[string]string{
-		"/orgs/loveholidays":              `{"id":1}`,
-		"/orgs/loveholidays/teams":        `[{"id":2,"name":"Trading OS"}]`,
-		"/organizations/1/team/2/members": `[{"login":"member"}]`,
-		"/api/users.lookupByEmail":        `{"ok":true,"user":{"id":"member-id"}}`,
-		"/api/conversations.open":         `{"ok":true,"channel":{"id":"direct-message"}}`,
-		"/api/conversations.history":      `{"ok":true,"messages":[]}`,
-		"/api/chat.postMessage":           `{"ok":true,"channel":"direct-message","ts":"123.456"}`,
+		"/orgs/loveholidays":         `{"id":1}`,
+		"/orgs/loveholidays/teams":   `[{"id":2,"name":"Trading OS"}]`,
+		"/api/users.lookupByEmail":   `{"ok":true,"user":{"id":"member-id"}}`,
+		"/api/conversations.open":    `{"ok":true,"channel":{"id":"direct-message"}}`,
+		"/api/conversations.history": `{"ok":true,"messages":[]}`,
+		"/api/chat.postMessage":      `{"ok":true,"channel":"direct-message","ts":"123.456"}`,
+	}
+	headers := http.Header{"Content-Type": {"application/json"}}
+	if request.URL.Path == "/organizations/1/team/2/members" {
+		body, err := transport.teamMembersPage(request, headers)
+		if err != nil {
+			return nil, err
+		}
+		responses[request.URL.Path] = body
 	}
 	body, found := responses[request.URL.Path]
 	if !found {
@@ -119,7 +139,7 @@ func (transport *startupTransport) RoundTrip(request *http.Request) (*http.Respo
 		transport.posts++
 	}
 
-	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
+	return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 }
 
 func TestInvalidConfiguration(t *testing.T) {
@@ -150,4 +170,120 @@ func (transport *startupTransport) validateSlackDestination(request *http.Reques
 		}
 	}
 	return nil
+}
+
+func TestMembershipRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := &startupTransport{destination: "reviews"}
+		installStartupDependencies(t, transport)
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte("github:\n  token: github\n  org: loveholidays\n  team: Trading OS\n  secretKey: test-secret\nslack:\n  token: slack\n  channelID: reviews\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CONFIG_PATH", path)
+		listenAndServe = func(*http.Server) error {
+			event := func(action string, org, team int) {
+				sendSignedWebhook(t, "membership", fmt.Sprintf(`{"action":%q,"organization":{"id":%d},"team":{"id":%d}}`, action, org, team))
+				synctest.Wait()
+			}
+			invalid := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/git-event", strings.NewReader(`{"action":"added","organization":{"id":1},"team":{"id":2}}`))
+			invalid.Header.Set("Content-Type", "application/json")
+			invalid.Header.Set("X-GitHub-Event", "membership")
+			invalid.Header.Set("X-Hub-Signature-256", "sha256=00")
+			rejected := httptest.NewRecorder()
+			http.DefaultServeMux.ServeHTTP(rejected, invalid)
+			if rejected.Code < 400 {
+				t.Fatal("invalid webhook signature accepted")
+			}
+			synctest.Wait()
+			event("added", 9, 2)
+			event("added", 1, 9)
+			event("edited", 1, 2)
+			if transport.reads != 1 {
+				t.Fatal("unrelated event refreshed roster")
+			}
+			transport.firstPage = `[{"login":"first-page-member"}]`
+			transport.members = `[{"login":"new-member"}]`
+			transport.failMembers.Store(true)
+			event("added", 1, 2)
+			sendPullRequestWebhook(t, "member")
+			if transport.posts != 1 {
+				t.Fatal("lost previous roster during failure")
+			}
+			transport.failMembers.Store(false)
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			sendPullRequestWebhook(t, "new-member")
+			if transport.posts != 2 {
+				t.Fatal("new member missed notification after retry")
+			}
+			sendPullRequestWebhook(t, "first-page-member")
+			if transport.posts != 3 {
+				t.Fatal("member from first page missed notification")
+			}
+			transport.firstPage = "[]"
+			transport.members = "[]"
+			event("removed", 1, 2)
+			event("added", 1, 2)
+			sendPullRequestWebhook(t, "new-member")
+			if transport.posts != 3 {
+				t.Fatal("removed member still received notification")
+			}
+			return nil
+		}
+		main()
+	})
+}
+
+func TestChangeDuringRosterRefresh(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	requests := make(chan struct{}, 1)
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	snapshots := make(chan []string)
+	workerDone := make(chan struct{})
+	attempts := 0
+	load := func() ([]string, error) {
+		attempts++
+		if attempts == 1 {
+			close(started)
+			<-resume
+			return []string{"before"}, nil
+		}
+		if attempts == 2 {
+			return []string{"after"}, nil
+		}
+		return nil, errors.New("unexpected extra roster lookup")
+	}
+	go func() {
+		defer close(workerDone)
+		refreshTeamRoster(ctx, requests, load, func(members []string) { snapshots <- members })
+	}()
+	requests <- struct{}{}
+	<-started
+	requests <- struct{}{}
+	close(resume)
+	for _, want := range []string{"before", "after"} {
+		if got := <-snapshots; len(got) != 1 || got[0] != want {
+			t.Errorf("got roster %v, want %s", got, want)
+		}
+	}
+	cancel()
+	<-workerDone
+}
+
+func (transport *startupTransport) teamMembersPage(request *http.Request, headers http.Header) (string, error) {
+	transport.reads++
+	if transport.members == "" {
+		return `[{"login":"member"}]`, nil
+	}
+	if request.URL.Query().Get("page") != "2" {
+		headers.Set("Link", `<https://api.github.com/organizations/1/team/2/members?page=2>; rel="next"`)
+		return transport.firstPage, nil
+	}
+	if transport.failMembers.Load() {
+		return "", errors.New("second page unavailable")
+	}
+	return transport.members, nil
 }

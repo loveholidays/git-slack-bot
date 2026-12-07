@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"git-slack-bot/internal/config"
 	"git-slack-bot/internal/github"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"time"
 
+	gh "github.com/google/go-github/v93/github"
 	config_loader "github.com/loveholidays/go-config-loader"
 	sl "github.com/slack-go/slack"
 )
@@ -38,7 +40,8 @@ func main() {
 	externalSlackClient := sl.New(cfg.Slack.Token)
 	slackConnector := slack.NewSlackConnector(cfg.Slack, externalSlackClient)
 
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	gitHubConnector, err := newGitHubConnector(ctx, cfg.GitHub)
 	if err != nil {
 		slog.Error("Failed to establish GitHub connection", slog.Any("error", err))
@@ -46,23 +49,24 @@ func main() {
 		return
 	}
 
-	userService := user.NewService(slackConnector, gitHubConnector.GetTeamMembers(), cfg.Slack.GithubEmailToSlackEmail, cfg.GitHub.IgnoredCommentUsers, cfg.GitHub.IgnoredReviewUsers)
+	refreshes := make(chan struct{}, 1)
+	members, err := gitHubConnector.GetTeamMembers()
+	if err != nil {
+		slog.Warn("Failed to load initial team roster; scheduling retry", "error", err)
+		refreshes <- struct{}{}
+	}
+	userService := user.NewService(slackConnector, members, cfg.Slack.GithubEmailToSlackEmail, cfg.GitHub.IgnoredCommentUsers, cfg.GitHub.IgnoredReviewUsers)
 	emojiConfiguration := cfg.Slack.EmojiConfiguration
-	if emojiConfiguration.Approve == "" {
-		emojiConfiguration.Approve = "+1"
-	}
-	if emojiConfiguration.Merge == "" {
-		emojiConfiguration.Merge = "merged"
-	}
-	if emojiConfiguration.Close == "" {
-		emojiConfiguration.Close = "x"
-	}
+	emojiConfiguration.Approve = cmp.Or(emojiConfiguration.Approve, "+1")
+	emojiConfiguration.Merge = cmp.Or(emojiConfiguration.Merge, "merged")
+	emojiConfiguration.Close = cmp.Or(emojiConfiguration.Close, "x")
 	singlePRNotifier := handler.NewSinglePRNotifier(userService, emojiConfiguration)
 	stackMessageBuilder := &messagebuilder.MessageBuilder{}
 	stackedPRNotifier := handler.NewStackedPRNotifier(gitHubConnector, stackMessageBuilder, userService, emojiConfiguration)
 	notifier := handler.NewSelectingPRNotifier(singlePRNotifier, stackedPRNotifier, gitHubConnector)
 	gitHandler := handler.NewGitHandler(slackConnector, userService, notifier, *cfg)
-	webhookEventHandler := handler.NewWebhookEventHandler([]byte(cfg.GitHub.SecretKey), gitHandler)
+	go refreshTeamRoster(ctx, refreshes, gitHubConnector.GetTeamMembers, userService.ReplaceTeamMembers)
+	webhookEventHandler := handler.NewWebhookEventHandler([]byte(cfg.GitHub.SecretKey), gitHandler, onMembershipChange(gitHubConnector, refreshes))
 	http.HandleFunc("/git-event", webhookEventHandler.HandleWebhook)
 	http.HandleFunc("/", webhookEventHandler.HandleHeathCheck)
 
@@ -83,4 +87,41 @@ func newGitHubConnector(ctx context.Context, cfg config.GitHubConfiguration) (*g
 		return nil, err
 	}
 	return github.NewGitHubConnector(ctx, cfg, client)
+}
+
+// One worker serializes reads. A change arriving during a read queues another pass.
+func refreshTeamRoster(ctx context.Context, requests <-chan struct{}, load func() ([]string, error), replace func([]string)) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-requests:
+		}
+		for delay := time.Second; ; delay = min(2*delay, time.Minute) {
+			members, err := load()
+			if err == nil {
+				replace(members)
+				slog.Info("Refreshed GitHub team roster", "memberCount", len(members))
+				break
+			}
+			slog.Warn("Failed to refresh GitHub team roster", "error", err, "retryIn", delay)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+		}
+	}
+}
+
+func onMembershipChange(connector *github.Connector, refreshes chan<- struct{}) func(*gh.MembershipEvent) {
+	return func(event *gh.MembershipEvent) {
+		if !connector.MatchesTeam(event) {
+			return
+		}
+		select {
+		case refreshes <- struct{}{}:
+		default:
+		}
+	}
 }

@@ -234,11 +234,12 @@ var _ = Describe("GitHub connector queries", func() {
 		Expect(err).To(MatchError(expectedError))
 	})
 
-	It("should not return nil if failed to get team members", func() {
+	It("should report team member lookup failures", func() {
 		mockClient.EXPECT().ListTeamMembers(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errors.New("failed to get team members"))
 
-		teamMembers := connector.GetTeamMembers()
+		teamMembers, err := connector.GetTeamMembers()
 
+		Expect(err).To(HaveOccurred())
 		Expect(teamMembers).To(BeNil())
 	})
 
@@ -255,8 +256,9 @@ var _ = Describe("GitHub connector queries", func() {
 		}
 		mockClient.EXPECT().ListTeamMembers(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(teamMembersFromAPI, nil)
 
-		teamMembers := connector.GetTeamMembers()
+		teamMembers, err := connector.GetTeamMembers()
 
+		Expect(err).NotTo(HaveOccurred())
 		expected := []string{"NonBlackListed"}
 
 		Expect(teamMembers).To(Equal(expected))
