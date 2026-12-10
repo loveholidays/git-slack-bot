@@ -97,33 +97,6 @@ func (c *ExternalClient) GetPullRequest(ctx context.Context, owner, repo string,
 	return pullRequest, err
 }
 
-func (c *ExternalClient) GetWorkflowRunAttempt(ctx context.Context, owner, repo string, runID int64, attempt int) (*github.WorkflowRun, error) {
-	run, _, err := c.client.Actions.GetWorkflowRunAttempt(ctx, owner, repo, runID, attempt, nil)
-	return run, err
-}
-
-func (c *ExternalClient) GetWorkflowSource(ctx context.Context, owner, repo, path, sha string) (string, error) {
-	file, _, _, err := c.client.Repositories.GetContents(ctx, owner, repo, path, &github.RepositoryContentGetOptions{Ref: sha})
-	if err != nil {
-		return "", err
-	}
-	if file == nil {
-		return "", errors.New("workflow path is not a file")
-	}
-	return file.GetContent()
-}
-
-func (c *ExternalClient) ListPullRequestsWithCommit(ctx context.Context, owner, repo, sha string) ([]*github.PullRequest, error) {
-	pullRequests := make([]*github.PullRequest, 0, 1)
-	for pr, err := range c.client.PullRequests.ListPullRequestsWithCommitIter(ctx, owner, repo, sha, nil) {
-		if err != nil {
-			return nil, err
-		}
-		pullRequests = append(pullRequests, pr)
-	}
-	return pullRequests, nil
-}
-
 type Interactor interface {
 	GetStack(owner, repo string, stackNumber int) (*github.PullRequestStackDetails, error)
 	GetPullRequest(pullRequestURL string) (*github.PullRequest, error)

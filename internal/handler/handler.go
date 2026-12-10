@@ -71,10 +71,8 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Header.Get("X-GitHub-Event") {
 	case "membership":
-		if err := h.handleMembership(body); err != nil {
-			http.Error(w, "Invalid membership event", http.StatusBadRequest)
-			return
-		}
+		h.handleMembership(w, body)
+		return
 	case pullRequestEvent:
 		h.gitHandler.HandlePullRequestEvent(body)
 	case pullRequestReviewEvent:
@@ -84,31 +82,39 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	case issueCommentEvent:
 		h.gitHandler.HandleIssueCommentEvent(body)
 	case "workflow_job":
-		if h.workflowJobCompleted == nil {
-			break
-		}
-		var event gh.WorkflowJobEvent
-		if err := json.Unmarshal(body, &event); err != nil {
-			http.Error(w, "Invalid workflow job event", http.StatusBadRequest)
-			return
-		}
-		if err := h.workflowJobCompleted(r.Context(), &event); err != nil {
-			slog.Error("Could not process GitOps deployment failure", "error", err)
-			http.Error(w, "Could not process workflow job event", http.StatusBadGateway)
-			return
-		}
+		h.handleWorkflowJob(w, r, body)
+		return
 	}
 	w.WriteHeader(http.StatusOK)
 }
 
-func (h *WebhookHandler) handleMembership(body []byte) error {
+func (h *WebhookHandler) handleWorkflowJob(w http.ResponseWriter, r *http.Request, body []byte) {
+	if h.workflowJobCompleted == nil {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	var event gh.WorkflowJobEvent
+	if err := json.Unmarshal(body, &event); err != nil {
+		http.Error(w, "Invalid workflow job event", http.StatusBadRequest)
+		return
+	}
+	if err := h.workflowJobCompleted(r.Context(), &event); err != nil {
+		slog.Error("Could not process GitOps deployment failure", "error", err)
+		http.Error(w, "Could not process workflow job event", http.StatusBadGateway)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func (h *WebhookHandler) handleMembership(w http.ResponseWriter, body []byte) {
 	var event gh.MembershipEvent
 	if err := json.Unmarshal(body, &event); err != nil {
-		return err
+		http.Error(w, "Invalid membership event", http.StatusBadRequest)
+		return
 	}
 	switch event.GetAction() {
 	case "added", "removed":
 		h.membershipChanged(&event)
 	}
-	return nil
+	w.WriteHeader(http.StatusOK)
 }

@@ -1,9 +1,9 @@
 package handler
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 
@@ -16,9 +16,9 @@ import (
 const gitOpsWorkflowPath = "loveholidays/github-actions/.github/workflows/gitops.yaml"
 
 type gitOpsRunReader interface {
-	GetWorkflowRunAttempt(ctx context.Context, owner, repo string, runID int64, attempt int) (*gh.WorkflowRun, error)
-	GetWorkflowSource(ctx context.Context, owner, repo, path, sha string) (string, error)
-	ListPullRequestsWithCommit(ctx context.Context, owner, repo, sha string) ([]*gh.PullRequest, error)
+	GetWorkflowRunAttempt(context.Context, *gh.Repository, *gh.WorkflowJob) (*gh.WorkflowRun, error)
+	GetWorkflowSource(context.Context, *gh.Repository, *gh.WorkflowRun) (string, error)
+	ListPullRequestsWithCommit(context.Context, *gh.Repository, string) ([]*gh.PullRequest, error)
 }
 
 func (g *GitHandler) HandleWorkflowJob(ctx context.Context, event *gh.WorkflowJobEvent, github gitOpsRunReader) error {
@@ -26,46 +26,29 @@ func (g *GitHandler) HandleWorkflowJob(ctx context.Context, event *gh.WorkflowJo
 	job := event.GetWorkflowJob()
 	jobID := g.gitOpsFailureJobs[repo.GetFullName()]
 	environment := failedEnvironment(event, jobID)
-	attempt := job.GetRunAttempt()
-	if environment == "" || job.GetID() <= 0 || job.GetRunID() <= 0 || attempt <= 0 || attempt > math.MaxInt32 {
+	if environment == "" {
 		return nil
 	}
 
-	owner, name, _ := strings.Cut(repo.GetFullName(), "/")
-	run, err := github.GetWorkflowRunAttempt(ctx, owner, name, job.GetRunID(), int(attempt))
+	run, err := gitOpsRunForJob(ctx, event, jobID, github)
 	if err != nil {
-		return fmt.Errorf("load workflow run %d: %w", job.GetRunID(), err)
+		return err
 	}
-	sha, branch := run.GetHeadSHA(), repo.GetDefaultBranch()
-	if branch == "" || run.GetEvent() != "push" || run.GetHeadBranch() != branch || sha == "" || job.GetHeadSHA() != sha {
-		return nil
-	}
-	if !strings.HasPrefix(run.GetPath(), ".github/workflows/") {
-		return nil
-	}
-	workflowSource, err := github.GetWorkflowSource(ctx, owner, name, run.GetPath(), sha)
-	if err != nil {
-		return fmt.Errorf("read caller workflow: %w", err)
-	}
-	uses, err := gitOpsCall(workflowSource, jobID, job.GetName())
-	if err != nil {
-		return fmt.Errorf("parse caller workflow: %w", err)
-	}
-	if uses == "" || !slices.ContainsFunc(run.ReferencedWorkflows, func(workflow *gh.ReferencedWorkflow) bool {
-		return workflow.GetPath() == uses
-	}) {
+	if run == nil {
 		return nil
 	}
 
-	pullRequests, err := github.ListPullRequestsWithCommit(ctx, owner, name, sha)
+	sha := run.GetHeadSHA()
+	pullRequests, err := github.ListPullRequestsWithCommit(ctx, repo, sha)
 	if err != nil {
 		return fmt.Errorf("find pull request for %s: %w", sha, err)
 	}
-	pr := mergedSourcePR(pullRequests, repo.GetFullName(), branch, sha)
-	if pr == nil {
+	pr := mergedSourcePR(pullRequests, repo, sha)
+	login := pr.GetUser().GetLogin()
+	if login == "" || strings.HasSuffix(login, "[bot]") {
 		return nil
 	}
-	dm := g.directMessageRecipient(pr.GetUser().GetLogin())
+	dm := g.directMessageRecipient(login)
 	if dm == nil {
 		return nil
 	}
@@ -82,9 +65,47 @@ func (g *GitHandler) HandleWorkflowJob(ctx context.Context, event *gh.WorkflowJo
 	return nil
 }
 
+func gitOpsRunForJob(ctx context.Context, event *gh.WorkflowJobEvent, jobID string, github gitOpsRunReader) (*gh.WorkflowRun, error) {
+	repo, job := event.GetRepo(), event.GetWorkflowJob()
+	run, err := github.GetWorkflowRunAttempt(ctx, repo, job)
+	if err != nil {
+		return nil, fmt.Errorf("load workflow run %d: %w", job.GetRunID(), err)
+	}
+	if !isDefaultBranchPush(run, job, repo) {
+		return nil, nil
+	}
+	source, err := github.GetWorkflowSource(ctx, repo, run)
+	if err != nil {
+		return nil, fmt.Errorf("read caller workflow: %w", err)
+	}
+	uses, err := gitOpsCall(source, jobID, job.GetName())
+	if err != nil {
+		return nil, fmt.Errorf("parse caller workflow: %w", err)
+	}
+	if uses == "" || !slices.ContainsFunc(run.ReferencedWorkflows, func(workflow *gh.ReferencedWorkflow) bool {
+		return workflow.GetPath() == uses
+	}) {
+		return nil, nil
+	}
+	return run, nil
+}
+
+func isDefaultBranchPush(run *gh.WorkflowRun, job *gh.WorkflowJob, repo *gh.Repository) bool {
+	if run.GetEvent() != "push" || !strings.HasPrefix(run.GetPath(), ".github/workflows/") {
+		return false
+	}
+	if branch := repo.GetDefaultBranch(); branch == "" || run.GetHeadBranch() != branch {
+		return false
+	}
+	return job.GetHeadSHA() != "" && job.GetHeadSHA() == run.GetHeadSHA()
+}
+
 func failedEnvironment(event *gh.WorkflowJobEvent, jobID string) string {
 	job := event.GetWorkflowJob()
-	if jobID == "" || event.GetAction() != "completed" || job.GetConclusion() != "failure" {
+	if jobID == "" {
+		return ""
+	}
+	if event.GetAction() != "completed" || job.GetConclusion() != "failure" {
 		return ""
 	}
 	switch job.GetName() {
@@ -108,28 +129,30 @@ func gitOpsCall(source, jobID, failedJobName string) (string, error) {
 		return "", err
 	}
 	job := workflow.Jobs[jobID]
-	workflowPath, ref, _ := strings.Cut(job.Uses, "@")
-	if workflowPath != gitOpsWorkflowPath || ref == "" || (job.Name != "" && job.Name != jobID) {
+	if cmp.Or(job.Name, jobID) != jobID || !strings.HasPrefix(job.Uses, gitOpsWorkflowPath+"@") {
 		return "", nil
 	}
-	for id, other := range workflow.Jobs {
-		if id == jobID {
-			continue
-		}
+	delete(workflow.Jobs, jobID)
+	for _, other := range workflow.Jobs {
 		prefix, _, expression := strings.Cut(other.Name, "${{")
-		if other.Name == jobID || other.Name == failedJobName ||
-			(expression && (strings.HasPrefix(jobID, prefix) || strings.HasPrefix(failedJobName, prefix))) {
+		if expression && strings.HasPrefix(failedJobName, prefix) {
+			return "", nil
+		}
+		if slices.Contains([]string{jobID, failedJobName}, other.Name) {
 			return "", nil
 		}
 	}
 	return job.Uses, nil
 }
 
-func mergedSourcePR(pullRequests []*gh.PullRequest, repository, branch, sha string) *gh.PullRequest {
+func mergedSourcePR(pullRequests []*gh.PullRequest, repo *gh.Repository, sha string) *gh.PullRequest {
 	var match *gh.PullRequest
 	for _, pr := range pullRequests {
 		base := pr.GetBase()
-		if pr.GetMergedAt().IsZero() || pr.GetMergeCommitSHA() != sha || base.GetRef() != branch || base.GetRepo().GetFullName() != repository {
+		if pr.GetMergedAt().IsZero() || pr.GetMergeCommitSHA() != sha {
+			continue
+		}
+		if base.GetRef() != repo.GetDefaultBranch() || base.GetRepo().GetFullName() != repo.GetFullName() {
 			continue
 		}
 		if match != nil {
@@ -138,7 +161,7 @@ func mergedSourcePR(pullRequests []*gh.PullRequest, repository, branch, sha stri
 		match = pr
 	}
 	author := match.GetUser()
-	if author.GetLogin() == "" || author.GetType() != "User" || strings.HasSuffix(author.GetLogin(), "[bot]") {
+	if author.GetType() != "User" {
 		return nil
 	}
 	return match

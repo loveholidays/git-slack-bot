@@ -7,10 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -33,52 +34,12 @@ func TestGitOpsFailureWebhookSendsOneDMPerEnvironmentToMergedPRAuthor(t *testing
 	// The GitHub fixture mirrors the failed staging job. The Slack identity is synthetic.
 	event, github := gitOpsFailureFixture()
 	event.Sender = &gh.User{Login: new("rerun-operator"), Type: new("User")}
-	mergedAt := github.pullRequests[0].GetMergedAt().Time
-	var mu sync.Mutex
-	var messages []sl.Message
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		var response any
-		switch r.URL.Path {
-		case "/users.lookupByEmail":
-			if email := r.FormValue("email"); email != "author@example.com" {
-				t.Errorf("looked up %q instead of the PR author", email)
-			}
-			response = map[string]any{"ok": true, "user": map[string]string{"id": "U01AUTHOR"}}
-		case "/conversations.open":
-			if got := r.FormValue("users"); got != "U01AUTHOR" {
-				t.Errorf("opened a DM with %q", got)
-			}
-			response = map[string]any{"ok": true, "channel": map[string]string{"id": "D01AUTHOR"}}
-		case "/conversations.history":
-			if got := r.FormValue("channel"); got != "D01AUTHOR" {
-				t.Errorf("looked up history in %q", got)
-			}
-			if cutoff := r.FormValue("oldest"); cutoff != strconv.FormatInt(mergedAt.Unix(), 10) {
-				t.Errorf("expected Slack history to start at the PR merge on every attempt, got %q", cutoff)
-			}
-			response = map[string]any{"ok": true, "messages": messages}
-		case "/chat.postMessage":
-			if got := r.FormValue("channel"); got != "D01AUTHOR" {
-				t.Errorf("posted into %q", got)
-			}
-			messages = append(messages, sl.Message{Msg: sl.Msg{Text: r.FormValue("text")}})
-			response = map[string]any{"ok": true, "channel": "D01AUTHOR", "ts": "1796918328.000001"}
-		default:
-			t.Errorf("unexpected Slack request %s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		if err := json.NewEncoder(w).Encode(response); err != nil {
-			t.Error(err)
-		}
-	}))
-	defer server.Close()
 
+	mergedAt := github.pullRequests[0].GetMergedAt().Time
+	slackURL, postedMessages := gitOpsSlackFixture(t, mergedAt)
 	for i, name := range []string{"deploy / staging", "deploy / staging", "deploy / production"} {
 		// Recreate the connector to exercise deduplication after a restart as well as a rerun.
-		slackConnector := slack.NewSlackConnector(config.SlackConfiguration{ChannelID: "C01PUBLIC"}, sl.New("fixture-token", sl.OptionAPIURL(server.URL+"/")))
+		slackConnector := slack.NewSlackConnector(config.SlackConfiguration{ChannelID: "C01PUBLIC"}, sl.New("fixture-token", sl.OptionAPIURL(slackURL)))
 		users := user.NewService(slackConnector, nil, []config.GithubEmailToSlackEmail{
 			{GithubEmail: "merged-pr-author", SlackEmail: "author@example.com"},
 			{GithubEmail: "rerun-operator", SlackEmail: "operator@example.com"},
@@ -93,38 +54,88 @@ func TestGitOpsFailureWebhookSendsOneDMPerEnvironmentToMergedPRAuthor(t *testing
 		event.WorkflowJob.RunAttempt = new(int64(i + 1))
 		event.WorkflowJob.ID = new(int64(149297969237 + i))
 		github.run.CreatedAt = &gh.Timestamp{Time: mergedAt.Add(time.Duration(i+1) * time.Minute)}
-		body, err := json.Marshal(event)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sig := hmac.New(sha256.New, []byte("test-secret"))
-		if _, err := sig.Write(body); err != nil {
-			t.Fatal(err)
-		}
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/git-event", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-GitHub-Event", "workflow_job")
-		req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(sig.Sum(nil)))
 		r := httptest.NewRecorder()
-		webhook.HandleWebhook(r, req)
+		webhook.HandleWebhook(r, signedWorkflowJobRequest(t, event))
 		if r.Code != http.StatusOK {
 			t.Fatalf("webhook returned %d: %s", r.Code, r.Body)
 		}
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(messages) != 2 {
-		t.Fatalf("expected one author DM for staging and one for production, got %d", len(messages))
+	messages := postedMessages()
+	const runURL = "https://github.com/loveholidays/packaging-engine/actions/runs/48586895414"
+	const commitLink = "<https://github.com/loveholidays/packaging-engine/commit/" + sourceSHA + "|loveholidays/packaging-engine@a964a7e1b74c>"
+	const alert = "*GitOps %s deployment failed* · <" + runURL + "|Workflow run> · <" + runURL + "/job/%d|Failed job>\n" + commitLink
+	want := []string{fmt.Sprintf(alert, "staging", 149297969237), fmt.Sprintf(alert, "production", 149297969239)}
+	if !slices.Equal(messages, want) {
+		t.Errorf("expected one staging and one production DM, got %v", messages)
 	}
-	for i, want := range [][]string{
-		{"staging deployment failed", "/actions/runs/48586895414/job/149297969237", "/commit/" + sourceSHA},
-		{"production deployment failed", "/actions/runs/48586895414/job/149297969239", "/commit/" + sourceSHA},
-	} {
-		for _, part := range want {
-			if !strings.Contains(messages[i].Text, part) {
-				t.Errorf("DM is missing %q: %s", part, messages[i].Text)
+}
+
+func signedWorkflowJobRequest(t *testing.T, event *gh.WorkflowJobEvent) *http.Request {
+	t.Helper()
+	body, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := hmac.New(sha256.New, []byte("test-secret"))
+	if _, err := sig.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/git-event", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-GitHub-Event", "workflow_job")
+	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(sig.Sum(nil)))
+	return req
+}
+
+func gitOpsSlackFixture(t *testing.T, mergedAt time.Time) (apiURL string, postedMessages func() []string) {
+	t.Helper()
+	forms := map[string]map[string]string{
+		"/users.lookupByEmail":   {"email": "author@example.com"},
+		"/conversations.open":    {"users": "U01AUTHOR"},
+		"/conversations.history": {"channel": "D01AUTHOR", "oldest": strconv.FormatInt(mergedAt.Unix(), 10)},
+		"/chat.postMessage":      {"channel": "D01AUTHOR"},
+	}
+	responses := map[string]map[string]any{
+		"/users.lookupByEmail":   {"ok": true, "user": map[string]string{"id": "U01AUTHOR"}},
+		"/conversations.open":    {"ok": true, "channel": map[string]string{"id": "D01AUTHOR"}},
+		"/conversations.history": {"ok": true},
+		"/chat.postMessage":      {"ok": true, "channel": "D01AUTHOR", "ts": "1796918328.000001"},
+	}
+	var mu sync.Mutex
+	var messages []sl.Message
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		response := responses[r.URL.Path]
+		if response == nil {
+			t.Errorf("unexpected Slack request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		for key, want := range forms[r.URL.Path] {
+			if got := r.FormValue(key); got != want {
+				t.Errorf("%s %s = %q, expected %q", r.URL.Path, key, got, want)
 			}
 		}
+		switch r.URL.Path {
+		case "/conversations.history":
+			response["messages"] = messages
+		case "/chat.postMessage":
+			messages = append(messages, sl.Message{Msg: sl.Msg{Text: r.FormValue("text")}})
+		}
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server.URL + "/", func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		texts := make([]string, len(messages))
+		for i, message := range messages {
+			texts[i] = message.Text
+		}
+		return texts
 	}
 }
 
@@ -213,15 +224,15 @@ type gitOpsGitHubFixture struct {
 	pullRequests []*gh.PullRequest
 }
 
-func (fixture *gitOpsGitHubFixture) GetWorkflowRunAttempt(context.Context, string, string, int64, int) (*gh.WorkflowRun, error) {
+func (fixture *gitOpsGitHubFixture) GetWorkflowRunAttempt(context.Context, *gh.Repository, *gh.WorkflowJob) (*gh.WorkflowRun, error) {
 	return fixture.run, nil
 }
 
-func (fixture *gitOpsGitHubFixture) GetWorkflowSource(context.Context, string, string, string, string) (string, error) {
+func (fixture *gitOpsGitHubFixture) GetWorkflowSource(context.Context, *gh.Repository, *gh.WorkflowRun) (string, error) {
 	return fixture.source, nil
 }
 
-func (fixture *gitOpsGitHubFixture) ListPullRequestsWithCommit(context.Context, string, string, string) ([]*gh.PullRequest, error) {
+func (fixture *gitOpsGitHubFixture) ListPullRequestsWithCommit(context.Context, *gh.Repository, string) ([]*gh.PullRequest, error) {
 	return fixture.pullRequests, nil
 }
 
