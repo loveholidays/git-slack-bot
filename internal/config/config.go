@@ -21,9 +21,10 @@ Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 package config
 
 type Configuration struct {
-	GitHub        GitHubConfiguration `yaml:"github"  required:"true"`
-	Slack         SlackConfiguration  `yaml:"slack"  required:"true"`
-	Notifications []NotificationRule  `yaml:"notifications"`
+	GitHub            GitHubConfiguration `yaml:"github"  required:"true"`
+	Slack             SlackConfiguration  `yaml:"slack"  required:"true"`
+	Notifications     []NotificationRule  `yaml:"notifications"`
+	GitOpsFailureJobs map[string]string   `yaml:"gitopsFailureJobs"`
 }
 
 type GitHubConfiguration struct {

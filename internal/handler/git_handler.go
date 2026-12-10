@@ -64,6 +64,7 @@ type GitHandler struct {
 	userService       user.Service
 	notifier          PullRequestNotifier
 	notificationRules []config.NotificationRule
+	gitOpsFailureJobs map[string]string
 	ignoredRepos      []string
 }
 
@@ -74,6 +75,7 @@ func NewGitHandler(slackConnector slack.Interactor, userService user.Service, no
 		userService:       userService,
 		notifier:          notifier,
 		notificationRules: configuration.NotificationRules(),
+		gitOpsFailureJobs: configuration.GitOpsFailureJobs,
 		ignoredRepos:      configuration.GitHub.IgnoredRepos,
 	}
 }

@@ -15,6 +15,8 @@ type NotificationRule struct {
 	ChannelID            string   `yaml:"channelID"`
 }
 
+var reusableJobID = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]*$`)
+
 func (rule NotificationRule) MatchesRepository(repository string) bool {
 	return matchesRepositories(rule.Repositories, repository, true) && !matchesRepositories(rule.ExcludedRepositories, repository, false)
 }
@@ -33,6 +35,17 @@ func (configuration Configuration) Validate() error {
 	for index, rule := range configuration.Notifications {
 		if err := rule.validate(); err != nil {
 			return fmt.Errorf("notifications[%d]: %w", index, err)
+		}
+	}
+	for repository, job := range configuration.GitOpsFailureJobs {
+		if repository == "*" {
+			return fmt.Errorf("gitopsFailureJobs requires explicit repositories")
+		}
+		if err := validateRepositories([]string{repository}); err != nil {
+			return fmt.Errorf("gitopsFailureJobs: %w", err)
+		}
+		if !reusableJobID.MatchString(job) {
+			return fmt.Errorf("gitopsFailureJobs[%q] requires a reusable job ID", repository)
 		}
 	}
 	return nil

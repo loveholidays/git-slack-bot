@@ -20,6 +20,7 @@ Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -39,16 +40,18 @@ const (
 )
 
 type WebhookHandler struct {
-	secretKey         []byte
-	gitHandler        GitEventHandler
-	membershipChanged func(*gh.MembershipEvent)
+	secretKey            []byte
+	gitHandler           GitEventHandler
+	membershipChanged    func(*gh.MembershipEvent)
+	workflowJobCompleted func(context.Context, *gh.WorkflowJobEvent) error
 }
 
-func NewWebhookEventHandler(secretKey []byte, gitHandler GitEventHandler, membershipChanged func(*gh.MembershipEvent)) *WebhookHandler {
+func NewWebhookEventHandler(secretKey []byte, gitHandler GitEventHandler, membershipChanged func(*gh.MembershipEvent), workflowJobCompleted func(context.Context, *gh.WorkflowJobEvent) error) *WebhookHandler {
 	return &WebhookHandler{
-		secretKey:         secretKey,
-		gitHandler:        gitHandler,
-		membershipChanged: membershipChanged,
+		secretKey:            secretKey,
+		gitHandler:           gitHandler,
+		membershipChanged:    membershipChanged,
+		workflowJobCompleted: workflowJobCompleted,
 	}
 }
 
@@ -80,6 +83,20 @@ func (h *WebhookHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		h.gitHandler.HandlePullRequestReviewCommentEvent(body)
 	case issueCommentEvent:
 		h.gitHandler.HandleIssueCommentEvent(body)
+	case "workflow_job":
+		if h.workflowJobCompleted == nil {
+			break
+		}
+		var event gh.WorkflowJobEvent
+		if err := json.Unmarshal(body, &event); err != nil {
+			http.Error(w, "Invalid workflow job event", http.StatusBadRequest)
+			return
+		}
+		if err := h.workflowJobCompleted(r.Context(), &event); err != nil {
+			slog.Error("Could not process GitOps deployment failure", "error", err)
+			http.Error(w, "Could not process workflow job event", http.StatusBadGateway)
+			return
+		}
 	}
 	w.WriteHeader(http.StatusOK)
 }
