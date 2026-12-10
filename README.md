@@ -197,6 +197,21 @@ notifications:
 ```
 
 
+### Private GitOps failure alerts
+
+Enable alerts per repository by setting the job ID that directly calls the shared `gitops.yaml` workflow. Keep the default job display name. For example, if the deployment jobs are displayed as `deploy / staging` and `deploy / production`, configure:
+
+```yaml
+gitopsFailureJobs:
+  loveholidays/packaging-engine: deploy
+```
+
+Subscribe the GitHub App to [Workflow job events](https://docs.github.com/en/webhooks/webhook-events-and-payloads#workflow_job) for the opted-in repositories. The app needs Actions read access. The bot's API token needs Actions, Contents and Pull requests read access to identify the caller and author. The Slack bot needs `chat:write`, `im:write`, `im:history` and `users:read.email`.
+
+For a failed staging or production job in a default-branch push, the bot finds the PR merged at the workflow's source commit and DMs its author using `slack.githubEmailToSlackEmail`. It reuses PR notification deduplication, which checks DM history and serializes delivery within a bot instance. Direct pushes, ambiguous matches, bot authors and authors without a Slack mapping are skipped. The alert includes links to the failed job, workflow run and source commit.
+
+Omit `gitopsFailureJobs` to keep these alerts disabled.
+
 ## Usage Examples
 
 ### Basic Webhook Setup

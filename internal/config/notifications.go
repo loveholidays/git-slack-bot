@@ -15,6 +15,11 @@ type NotificationRule struct {
 	ChannelID            string   `yaml:"channelID"`
 }
 
+var (
+	repositoryName = regexp.MustCompile(`^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`)
+	reusableJobID  = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]*$`)
+)
+
 func (rule NotificationRule) MatchesRepository(repository string) bool {
 	return matchesRepositories(rule.Repositories, repository, true) && !matchesRepositories(rule.ExcludedRepositories, repository, false)
 }
@@ -33,6 +38,15 @@ func (configuration Configuration) Validate() error {
 	for index, rule := range configuration.Notifications {
 		if err := rule.validate(); err != nil {
 			return fmt.Errorf("notifications[%d]: %w", index, err)
+		}
+	}
+	return validateGitOpsFailureJobs(configuration.GitOpsFailureJobs)
+}
+
+func validateGitOpsFailureJobs(jobs map[string]string) error {
+	for repository, job := range jobs {
+		if !repositoryName.MatchString(repository) || !reusableJobID.MatchString(job) {
+			return fmt.Errorf("gitopsFailureJobs[%q] requires an explicit owner/repository and a reusable job ID", repository)
 		}
 	}
 	return nil
@@ -65,9 +79,8 @@ func (rule NotificationRule) validateDestination() error {
 }
 
 func validateRepositories(repositories []string) error {
-	pattern := regexp.MustCompile(`^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`)
 	for _, repository := range repositories {
-		if repository != "*" && !pattern.MatchString(repository) {
+		if repository != "*" && !repositoryName.MatchString(repository) {
 			return fmt.Errorf("repository %q must be owner/repository or *", repository)
 		}
 	}
