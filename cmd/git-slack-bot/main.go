@@ -42,7 +42,13 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	gitHubConnector, err := newGitHubConnector(ctx, cfg.GitHub)
+	gitHubClient, err := github.NewExternalClient(ctx, cfg.GitHub.Token)
+	if err != nil {
+		slog.Error("Failed to create GitHub client", slog.Any("error", err))
+		exitProcess(1)
+		return
+	}
+	gitHubConnector, err := github.NewGitHubConnector(ctx, cfg.GitHub, gitHubClient)
 	if err != nil {
 		slog.Error("Failed to establish GitHub connection", slog.Any("error", err))
 		exitProcess(1)
@@ -66,7 +72,13 @@ func main() {
 	notifier := handler.NewSelectingPRNotifier(singlePRNotifier, stackedPRNotifier, gitHubConnector)
 	gitHandler := handler.NewGitHandler(slackConnector, userService, notifier, *cfg)
 	go refreshTeamRoster(ctx, refreshes, gitHubConnector.GetTeamMembers, userService.ReplaceTeamMembers)
-	webhookEventHandler := handler.NewWebhookEventHandler([]byte(cfg.GitHub.SecretKey), gitHandler, onMembershipChange(gitHubConnector, refreshes))
+	var workflowJobCompleted func(context.Context, *gh.WorkflowJobEvent) error
+	if len(cfg.GitOpsFailureJobs) > 0 {
+		workflowJobCompleted = func(ctx context.Context, event *gh.WorkflowJobEvent) error {
+			return gitHandler.HandleWorkflowJob(ctx, event, gitHubClient)
+		}
+	}
+	webhookEventHandler := handler.NewWebhookEventHandler([]byte(cfg.GitHub.SecretKey), gitHandler, onMembershipChange(gitHubConnector, refreshes), workflowJobCompleted)
 	http.HandleFunc("/git-event", webhookEventHandler.HandleWebhook)
 	http.HandleFunc("/", webhookEventHandler.HandleHeathCheck)
 
@@ -79,14 +91,6 @@ func main() {
 	if err != nil {
 		slog.Error("Server error", slog.Any("error", err))
 	}
-}
-
-func newGitHubConnector(ctx context.Context, cfg config.GitHubConfiguration) (*github.Connector, error) {
-	client, err := github.NewExternalClient(ctx, cfg.Token)
-	if err != nil {
-		return nil, err
-	}
-	return github.NewGitHubConnector(ctx, cfg, client)
 }
 
 // One worker serializes reads. A change arriving during a read queues another pass.

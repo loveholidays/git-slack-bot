@@ -48,7 +48,7 @@ var _ = Describe("HandleWebhook", func() {
 	})
 
 	It("should handle pull request event", func() {
-		webhookHandler := handler.NewWebhookEventHandler([]byte("It's a Secret to Everybody"), gitHandlerMock, nil)
+		webhookHandler := handler.NewWebhookEventHandler([]byte("It's a Secret to Everybody"), gitHandlerMock, nil, nil)
 
 		headers := http.Header{}
 		headers.Add("Content-Type", "application/json")
@@ -74,7 +74,7 @@ var _ = Describe("HandleWebhook", func() {
 	})
 
 	It("should handle pull request review event", func() {
-		webhookHandler := handler.NewWebhookEventHandler([]byte("It's a Secret to Everybody"), gitHandlerMock, nil)
+		webhookHandler := handler.NewWebhookEventHandler([]byte("It's a Secret to Everybody"), gitHandlerMock, nil, nil)
 
 		headers := http.Header{}
 		headers.Add("Content-Type", "application/json")
@@ -100,7 +100,7 @@ var _ = Describe("HandleWebhook", func() {
 	})
 
 	It("should handle pull request review comment event", func() {
-		webhookHandler := handler.NewWebhookEventHandler([]byte("It's a Secret to Everybody"), gitHandlerMock, nil)
+		webhookHandler := handler.NewWebhookEventHandler([]byte("It's a Secret to Everybody"), gitHandlerMock, nil, nil)
 
 		headers := http.Header{}
 		headers.Add("Content-Type", "application/json")
@@ -126,7 +126,7 @@ var _ = Describe("HandleWebhook", func() {
 	})
 
 	It("should handle issue comment event", func() {
-		webhookHandler := handler.NewWebhookEventHandler([]byte("It's a Secret to Everybody"), gitHandlerMock, nil)
+		webhookHandler := handler.NewWebhookEventHandler([]byte("It's a Secret to Everybody"), gitHandlerMock, nil, nil)
 
 		headers := http.Header{}
 		headers.Add("Content-Type", "application/json")
