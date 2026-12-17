@@ -1,4 +1,4 @@
-FROM golang:1.26.10 AS builder
+FROM golang:1.27.5 AS builder
 
 RUN apt-get update && \
     apt-get install -y ca-certificates libssl-dev cpio
