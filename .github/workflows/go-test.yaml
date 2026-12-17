@@ -1,5 +1,4 @@
 name: Go
-
 on:
   push:
     branches:
@@ -7,17 +6,14 @@ on:
   pull_request:
     branches:
       - '*'
-
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - name: Set up Go
         uses: actions/setup-go@v4
         with:
-          go-version: '1.26.10'
-
+          go-version-file: 'go.mod'
       - name: Test
         run: make test
